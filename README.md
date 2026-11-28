@@ -6,8 +6,11 @@ Built for Apple Silicon Macs with external monitors, where the brightness keys d
 
 ## Features
 
-- **Bedtime mode**: all monitors to 5% brightness + Night Shift at warmest
-- **Normal mode**: all monitors to 30% + Night Shift off
+- One-click modes. Built-in presets:
+  - **Kerja** (work): 70%, Night Shift off
+  - **Tidur** (bedtime): 5%, Night Shift at warmest
+  - **Movie**: 40%, Night Shift off
+- Custom modes: set the sliders, then "Simpan setelan sekarang sebagai mode" (save current settings as a mode). Each mode stores brightness per monitor plus Night Shift. Use the pencil icon to overwrite, delete, or restore the built-in presets.
 - Per-monitor brightness sliders
 - Night Shift toggle and warmth slider
 - Starts at login
@@ -41,7 +44,8 @@ rm -rf ~/Applications/MonitorBar.app
 
 - Brightness is sent to the monitor when you release the slider.
 - Night Shift is controlled through Apple's private `CoreBrightness` framework. It works on current macOS but may break after a macOS update.
-- Preset values live in `Sources/main.swift` (`applyPreset`) if you want different levels.
+- Modes are saved in UserDefaults (`com.yolk.monitorbar`). Built-in preset values live in `Sources/main.swift` (`DisplayMode.presets`).
+- The UI labels are in Indonesian.
 
 ## License
 

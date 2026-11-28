@@ -80,14 +80,53 @@ struct Monitor: Identifiable {
     var brightness: Double
 }
 
+struct DisplayMode: Identifiable, Codable, Equatable {
+    var id = UUID()
+    var name: String
+    var icon: String
+    /// Brightness per monitor, keyed by monitor name.
+    var brightness: [String: Double]
+    /// Fallback for monitors not in `brightness` (used by built-in presets).
+    var defaultBrightness: Double?
+    var nightShift: Bool
+    var nightShiftStrength: Double
+
+    static let presets: [DisplayMode] = [
+        DisplayMode(name: "Kerja", icon: "laptopcomputer", brightness: [:], defaultBrightness: 70,
+                    nightShift: false, nightShiftStrength: 0.5),
+        DisplayMode(name: "Tidur", icon: "moon.zzz.fill", brightness: [:], defaultBrightness: 5,
+                    nightShift: true, nightShiftStrength: 1),
+        DisplayMode(name: "Movie", icon: "film.fill", brightness: [:], defaultBrightness: 40,
+                    nightShift: false, nightShiftStrength: 0.5),
+    ]
+}
+
 @MainActor
 final class Store: ObservableObject {
     @Published var monitors: [Monitor] = []
     @Published var nightShiftOn = false
     @Published var nightShiftStrength: Double = 1
     @Published var loading = false
+    @Published var modes: [DisplayMode] = [] {
+        didSet { saveModes() }
+    }
 
     private let queue = DispatchQueue(label: "monitor-bar.ddc")
+    private let modesKey = "modes"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: modesKey),
+           let saved = try? JSONDecoder().decode([DisplayMode].self, from: data) {
+            modes = saved
+        } else {
+            modes = DisplayMode.presets
+        }
+    }
+
+    private func saveModes() {
+        guard let data = try? JSONEncoder().encode(modes) else { return }
+        UserDefaults.standard.set(data, forKey: modesKey)
+    }
 
     func refresh() {
         loading = true
@@ -133,32 +172,145 @@ final class Store: ObservableObject {
         NightShift.setStrength(Float(nightShiftStrength))
     }
 
-    func applyPreset(brightness: Double, nightShift: Bool) {
+    // MARK: Modes
+
+    func apply(_ mode: DisplayMode) {
         for index in monitors.indices {
-            monitors[index].brightness = brightness
+            guard let value = mode.brightness[monitors[index].name] ?? mode.defaultBrightness else { continue }
+            monitors[index].brightness = value
             applyBrightness(monitors[index])
         }
-        if nightShift { nightShiftStrength = 1 }
-        setNightShift(nightShift)
+        nightShiftStrength = mode.nightShiftStrength
+        setNightShift(mode.nightShift)
+    }
+
+    private func currentSettings(into mode: inout DisplayMode) {
+        mode.brightness = Dictionary(monitors.map { ($0.name, $0.brightness) }, uniquingKeysWith: { first, _ in first })
+        mode.defaultBrightness = nil
+        mode.nightShift = nightShiftOn
+        mode.nightShiftStrength = nightShiftStrength
+    }
+
+    func saveCurrent(as name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        var mode = DisplayMode(name: trimmed, icon: nightShiftOn ? "moon.fill" : "star.fill",
+                               brightness: [:], nightShift: false, nightShiftStrength: 0.5)
+        currentSettings(into: &mode)
+        modes.append(mode)
+    }
+
+    func overwrite(_ mode: DisplayMode) {
+        guard let index = modes.firstIndex(where: { $0.id == mode.id }) else { return }
+        currentSettings(into: &modes[index])
+    }
+
+    func delete(_ mode: DisplayMode) {
+        modes.removeAll { $0.id == mode.id }
+    }
+
+    func resetModes() {
+        modes = DisplayMode.presets
     }
 }
 
 // MARK: - UI
+
+struct ModesView: View {
+    @ObservedObject var store: Store
+    @State private var editing = false
+    @State private var naming = false
+    @State private var newName = ""
+    @FocusState private var nameFocused: Bool
+
+    private let columns = [GridItem(.flexible()), GridItem(.flexible())]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Mode").font(.headline)
+                Spacer()
+                Button { editing.toggle() } label: {
+                    Image(systemName: editing ? "checkmark.circle.fill" : "pencil")
+                }
+                .buttonStyle(.borderless)
+                .help(editing ? "Selesai" : "Kelola mode")
+            }
+
+            if editing {
+                ForEach(store.modes) { mode in
+                    HStack {
+                        Label(mode.name, systemImage: mode.icon)
+                        Spacer()
+                        Button { store.overwrite(mode) } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                        }
+                        .help("Timpa dengan setelan sekarang")
+                        Button(role: .destructive) { store.delete(mode) } label: {
+                            Image(systemName: "trash")
+                        }
+                        .help("Hapus")
+                    }
+                    .buttonStyle(.borderless)
+                }
+                Button("Kembalikan mode bawaan") { store.resetModes() }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+            } else {
+                if store.modes.isEmpty {
+                    Text("Belum ada mode").foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(store.modes) { mode in
+                        Button { store.apply(mode) } label: {
+                            Label(mode.name, systemImage: mode.icon)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.large)
+                    }
+                }
+            }
+
+            if naming {
+                HStack {
+                    TextField("Nama mode", text: $newName)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($nameFocused)
+                        .onSubmit(saveNew)
+                    Button("Simpan", action: saveNew)
+                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button { naming = false } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                }
+            } else {
+                Button {
+                    // Menu bar apps are not active by default; activate so the text field gets keystrokes.
+                    NSApp.activate(ignoringOtherApps: true)
+                    newName = ""
+                    naming = true
+                    nameFocused = true
+                } label: {
+                    Label("Simpan setelan sekarang sebagai mode", systemImage: "plus.circle")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func saveNew() {
+        store.saveCurrent(as: newName)
+        naming = false
+        newName = ""
+    }
+}
 
 struct ContentView: View {
     @ObservedObject var store: Store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Button { store.applyPreset(brightness: 5, nightShift: true) } label: {
-                    Label("Mode Tidur", systemImage: "moon.zzz.fill").frame(maxWidth: .infinity)
-                }
-                Button { store.applyPreset(brightness: 30, nightShift: false) } label: {
-                    Label("Normal", systemImage: "sun.max.fill").frame(maxWidth: .infinity)
-                }
-            }
-            .controlSize(.large)
+            ModesView(store: store)
 
             Divider()
 
