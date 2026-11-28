@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 // MARK: - DDC via m1ddc
@@ -318,6 +319,7 @@ struct ModesView: View {
 
 struct ContentView: View {
     @ObservedObject var store: Store
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -325,7 +327,15 @@ struct ContentView: View {
 
             Divider()
 
-            if store.monitors.isEmpty {
+            if !FileManager.default.isExecutableFile(atPath: m1ddcPath) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("m1ddc belum terpasang", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("brew install m1ddc")
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                }
+            } else if store.monitors.isEmpty {
                 Text(store.loading ? "Membaca monitor…" : "Tidak ada monitor DDC")
                     .foregroundStyle(.secondary)
             }
@@ -364,6 +374,16 @@ struct ContentView: View {
             }
 
             Divider()
+
+            Toggle("Jalankan saat login", isOn: Binding(
+                get: { launchAtLogin },
+                set: { on in
+                    _ = try? (on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister())
+                    launchAtLogin = SMAppService.mainApp.status == .enabled
+                }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.small)
 
             HStack {
                 Button("Muat ulang") { store.refresh() }

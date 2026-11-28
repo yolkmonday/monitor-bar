@@ -27,6 +27,15 @@ Built for Apple Silicon Macs with external monitors, where the brightness keys d
 
 ## Install
 
+### Download (recommended)
+
+1. `brew install m1ddc`
+2. Download `MonitorBar-x.y.z.dmg` from [Releases](https://github.com/yolkmonday/monitor-bar/releases/latest). It is signed with a Developer ID and notarized by Apple.
+3. Open the DMG and drag MonitorBar to Applications.
+4. Launch it, then turn on "Jalankan saat login" (launch at login) in the panel if you want.
+
+### Build from source
+
 ```sh
 git clone https://github.com/yolkmonday/monitor-bar.git
 cd monitor-bar
@@ -35,7 +44,15 @@ cd monitor-bar
 
 `build.sh` compiles the app, ad-hoc signs it, installs it to `~/Applications/MonitorBar.app`, and registers a LaunchAgent so it starts at login. Re-run it any time to rebuild.
 
+### Releasing (maintainer)
+
+Bump `VERSION`, then `./release.sh` builds, signs with Developer ID, notarizes and staples the app and the DMG into `dist/`.
+
 ## Uninstall
+
+DMG install: turn off "Jalankan saat login", quit, and delete `/Applications/MonitorBar.app`.
+
+Source build:
 
 ```sh
 launchctl bootout gui/$(id -u)/com.yolk.monitorbar
