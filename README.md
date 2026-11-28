@@ -1,3 +1,5 @@
+<img src="icon/AppIcon.png" width="128" alt="MonitorBar icon">
+
 # MonitorBar
 
 A tiny macOS menu bar app to control external monitor brightness (over DDC/CI) and Night Shift. One click to dim everything for bedtime.
@@ -8,6 +10,7 @@ Built for Apple Silicon Macs with external monitors, where the brightness keys d
 
 - One-click modes. Built-in presets:
   - **Kerja** (work): 70%, Night Shift off
+  - **Baca/Malam** (reading at night): 25%, Night Shift medium
   - **Tidur** (bedtime): 5%, Night Shift at warmest
   - **Movie**: 40%, Night Shift off
 - Custom modes: set the sliders, then "Simpan setelan sekarang sebagai mode" (save current settings as a mode). Each mode stores brightness per monitor plus Night Shift. Use the pencil icon to overwrite, delete, or restore the built-in presets.

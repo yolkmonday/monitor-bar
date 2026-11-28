@@ -94,6 +94,8 @@ struct DisplayMode: Identifiable, Codable, Equatable {
     static let presets: [DisplayMode] = [
         DisplayMode(name: "Kerja", icon: "laptopcomputer", brightness: [:], defaultBrightness: 70,
                     nightShift: false, nightShiftStrength: 0.5),
+        DisplayMode(name: "Baca/Malam", icon: "book.fill", brightness: [:], defaultBrightness: 25,
+                    nightShift: true, nightShiftStrength: 0.5),
         DisplayMode(name: "Tidur", icon: "moon.zzz.fill", brightness: [:], defaultBrightness: 5,
                     nightShift: true, nightShiftStrength: 1),
         DisplayMode(name: "Movie", icon: "film.fill", brightness: [:], defaultBrightness: 40,
@@ -113,14 +115,23 @@ final class Store: ObservableObject {
 
     private let queue = DispatchQueue(label: "monitor-bar.ddc")
     private let modesKey = "modes"
+    private let seenPresetsKey = "seenPresets"
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: modesKey),
-           let saved = try? JSONDecoder().decode([DisplayMode].self, from: data) {
-            modes = saved
-        } else {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: modesKey),
+              let saved = try? JSONDecoder().decode([DisplayMode].self, from: data)
+        else {
             modes = DisplayMode.presets
+            defaults.set(DisplayMode.presets.map(\.name), forKey: seenPresetsKey)
+            return
         }
+        // Append presets added in newer versions, without reviving ones the user deleted.
+        let seen = Set(defaults.stringArray(forKey: seenPresetsKey) ?? ["Kerja", "Tidur", "Movie"])
+        let newPresets = DisplayMode.presets.filter { !seen.contains($0.name) }
+        modes = saved + newPresets
+        defaults.set(DisplayMode.presets.map(\.name), forKey: seenPresetsKey)
+        if !newPresets.isEmpty { saveModes() }
     }
 
     private func saveModes() {
@@ -372,7 +383,7 @@ struct MonitorBarApp: App {
     @StateObject private var store = Store()
 
     var body: some Scene {
-        MenuBarExtra("Monitor", systemImage: "sun.max") {
+        MenuBarExtra("Monitor", systemImage: "circle.lefthalf.filled") {
             ContentView(store: store)
         }
         .menuBarExtraStyle(.window)
