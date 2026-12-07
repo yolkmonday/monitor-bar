@@ -16,6 +16,7 @@ Built for Apple Silicon Macs with external monitors, where the brightness keys d
 - Custom modes: set the sliders, then "Simpan setelan sekarang sebagai mode" (save current settings as a mode). Each mode stores brightness per monitor plus Night Shift. Use the pencil icon to overwrite, delete, or restore the built-in presets.
 - Per-monitor brightness sliders
 - Night Shift toggle and warmth slider
+- Per-monitor power toggle: software-disconnects an external display so macOS treats it as unplugged, with a "Nyalakan" button to bring it back
 - Starts at login
 
 ## Requirements
@@ -64,6 +65,7 @@ rm -rf ~/Applications/MonitorBar.app
 
 - Brightness is sent to the monitor when you release the slider.
 - Night Shift is controlled through Apple's private `CoreBrightness` framework. It works on current macOS but may break after a macOS update.
+- The monitor power toggle uses a private CoreGraphics API (`CGSConfigureDisplayEnabled`). The effect lasts until reboot or replug, and the last active display can't be turned off.
 - Modes are saved in UserDefaults (`com.yolk.monitorbar`). Built-in preset values live in `Sources/main.swift` (`DisplayMode.presets`).
 - The UI labels are in Indonesian.
 

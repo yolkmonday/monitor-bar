@@ -73,12 +73,76 @@ enum NightShift {
     }
 }
 
+// MARK: - Display power via private CoreGraphics API
+
+enum DisplayPower {
+    private typealias ConfigureEnabled = @convention(c) (CGDisplayConfigRef?, CGDirectDisplayID, Bool) -> CGError
+
+    private static let configure: ConfigureEnabled? = {
+        guard let handle = dlopen(nil, RTLD_NOW),
+              let symbol = dlsym(handle, "CGSConfigureDisplayEnabled")
+        else { return nil }
+        return unsafeBitCast(symbol, to: ConfigureEnabled.self)
+    }()
+
+    static var isAvailable: Bool { configure != nil }
+
+    /// Software-disconnects (`on == false`) or reconnects a display until reboot/replug.
+    static func setEnabled(id: CGDirectDisplayID, on: Bool) -> Bool {
+        guard let configure else { return false }
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { return false }
+        guard configure(config, id, on) == .success else {
+            CGCancelDisplayConfiguration(config)
+            return false
+        }
+        return CGCompleteDisplayConfiguration(config, .forSession) == .success
+    }
+
+    static func activeDisplayIDs() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return [] }
+        return Array(ids.prefix(Int(count)))
+    }
+
+    static func uuid(for id: CGDirectDisplayID) -> String? {
+        guard let cfUUID = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+              let string = CFUUIDCreateString(nil, cfUUID)
+        else { return nil }
+        return (string as String).uppercased()
+    }
+
+    /// Matches an m1ddc monitor to an active display by UUID, falling back to the screen name.
+    @MainActor
+    static func displayID(uuid: String?, name: String, excluding taken: Set<CGDirectDisplayID>) -> CGDirectDisplayID? {
+        let active = activeDisplayIDs().filter { !taken.contains($0) }
+        if let uuid = uuid?.uppercased(), let match = active.first(where: { self.uuid(for: $0) == uuid }) {
+            return match
+        }
+        return NSScreen.screens
+            .filter { $0.localizedName == name }
+            .compactMap { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
+            .first { active.contains($0) }
+    }
+}
+
 // MARK: - State
 
 struct Monitor: Identifiable {
     let id: Int
     let name: String
     var brightness: Double
+    var uuid: String?
+    var displayID: CGDirectDisplayID?
+}
+
+/// A display that was software-disconnected; remembered because it vanishes from m1ddc and CG lists.
+struct DisconnectedDisplay: Identifiable, Codable, Equatable {
+    let id: UInt32
+    let uuid: String?
+    let name: String
 }
 
 struct DisplayMode: Identifiable, Codable, Equatable {
@@ -110,6 +174,10 @@ final class Store: ObservableObject {
     @Published var nightShiftOn = false
     @Published var nightShiftStrength: Double = 1
     @Published var loading = false
+    @Published var activeDisplayCount = 0
+    @Published var disconnected: [DisconnectedDisplay] = [] {
+        didSet { saveDisconnected() }
+    }
     @Published var modes: [DisplayMode] = [] {
         didSet { saveModes() }
     }
@@ -117,9 +185,20 @@ final class Store: ObservableObject {
     private let queue = DispatchQueue(label: "monitor-bar.ddc")
     private let modesKey = "modes"
     private let seenPresetsKey = "seenPresets"
+    private let disconnectedKey = "disconnected"
 
     init() {
         let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: disconnectedKey),
+           let saved = try? JSONDecoder().decode([DisconnectedDisplay].self, from: data) {
+            disconnected = saved
+        }
+        pruneDisconnected()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
         guard let data = defaults.data(forKey: modesKey),
               let saved = try? JSONDecoder().decode([DisplayMode].self, from: data)
         else {
@@ -140,6 +219,23 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(data, forKey: modesKey)
     }
 
+    private func saveDisconnected() {
+        guard let data = try? JSONEncoder().encode(disconnected) else { return }
+        UserDefaults.standard.set(data, forKey: disconnectedKey)
+    }
+
+    /// Drops remembered displays that are active again (reboot/replug resets `.forSession`).
+    private func pruneDisconnected() {
+        let active = DisplayPower.activeDisplayIDs()
+        let activeUUIDs = Set(active.compactMap(DisplayPower.uuid(for:)))
+        let kept = disconnected.filter { entry in
+            if let uuid = entry.uuid { return !activeUUIDs.contains(uuid) }
+            return !active.contains(entry.id)
+        }
+        if kept.count != disconnected.count { disconnected = kept }
+        activeDisplayCount = active.count
+    }
+
     func refresh() {
         loading = true
         nightShiftOn = NightShift.isEnabled()
@@ -147,10 +243,47 @@ final class Store: ObservableObject {
         queue.async {
             let found = Self.listMonitors()
             DispatchQueue.main.async {
-                self.monitors = found
+                var taken = Set<CGDirectDisplayID>()
+                self.monitors = found.map { monitor in
+                    var monitor = monitor
+                    monitor.displayID = DisplayPower.displayID(uuid: monitor.uuid, name: monitor.name, excluding: taken)
+                    if let id = monitor.displayID { taken.insert(id) }
+                    return monitor
+                }
+                self.pruneDisconnected()
                 self.loading = false
             }
         }
+    }
+
+    // MARK: Display power
+
+    /// Never allows the last active display to be turned off.
+    var canDisconnect: Bool { DisplayPower.isAvailable && activeDisplayCount > 1 }
+
+    func disconnect(_ monitor: Monitor) {
+        guard let displayID = monitor.displayID,
+              DisplayPower.activeDisplayIDs().count > 1,
+              DisplayPower.setEnabled(id: displayID, on: false)
+        else { return }
+        disconnected.append(DisconnectedDisplay(id: displayID, uuid: monitor.uuid, name: monitor.name))
+        monitors.removeAll { $0.id == monitor.id }
+        activeDisplayCount = DisplayPower.activeDisplayIDs().count
+        scheduleRefresh()
+    }
+
+    func reconnect(_ display: DisconnectedDisplay) {
+        // Drop the entry even on failure: a stale ID (display unplugged, IDs reassigned)
+        // would otherwise stick forever; a replug brings the display back anyway.
+        _ = DisplayPower.setEnabled(id: display.id, on: true)
+        disconnected.removeAll { $0.id == display.id }
+        activeDisplayCount = DisplayPower.activeDisplayIDs().count
+        scheduleRefresh()
+    }
+
+    /// m1ddc indices and NSScreen lag behind a display reconfiguration.
+    private func scheduleRefresh() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.refresh() }
     }
 
     // Parses lines like "[1] Mi Monitor (UUID)".
@@ -161,11 +294,13 @@ final class Store: ObservableObject {
                   let id = Int(line[line.index(after: line.startIndex)..<close])
             else { return nil }
             var name = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+            var uuid: String?
             if let paren = name.lastIndex(of: "(") {
+                uuid = name[name.index(after: paren)...].trimmingCharacters(in: CharacterSet(charactersIn: ") "))
                 name = String(name[..<paren]).trimmingCharacters(in: .whitespaces)
             }
             let value = Double(runM1ddc(["display", "\(id)", "get", "luminance"])) ?? 50
-            return Monitor(id: id, name: name, brightness: value)
+            return Monitor(id: id, name: name, brightness: value, uuid: uuid)
         }
     }
 
@@ -187,6 +322,7 @@ final class Store: ObservableObject {
     // MARK: Modes
 
     func apply(_ mode: DisplayMode) {
+        // `monitors` only holds connected displays, so disconnected ones are skipped (no DDC to them).
         for index in monitors.indices {
             guard let value = mode.brightness[monitors[index].name] ?? mode.defaultBrightness else { continue }
             monitors[index].brightness = value
@@ -335,7 +471,7 @@ struct ContentView: View {
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                 }
-            } else if store.monitors.isEmpty {
+            } else if store.monitors.isEmpty && store.disconnected.isEmpty {
                 Text(store.loading ? "Membaca monitor…" : "Tidak ada monitor DDC")
                     .foregroundStyle(.secondary)
             }
@@ -348,11 +484,31 @@ struct ContentView: View {
                         Text("\(Int(monitor.brightness.rounded()))%")
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
+                        if DisplayPower.isAvailable && monitor.displayID != nil {
+                            Button { store.disconnect(monitor) } label: {
+                                Image(systemName: "power")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!store.canDisconnect)
+                            .help("Matikan monitor (putuskan)")
+                        }
                     }
                     Slider(value: $monitor.brightness, in: 0...100, step: 1) { editing in
                         if !editing { store.applyBrightness(monitor) }
                     }
                 }
+            }
+
+            ForEach(store.disconnected) { display in
+                HStack {
+                    Text(display.name).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Button("Nyalakan") { store.reconnect(display) }
+                        .buttonStyle(.borderless)
+                        .help("Nyalakan monitor (sambungkan kembali)")
+                }
+                .foregroundStyle(.secondary)
+                .opacity(0.6)
             }
 
             Divider()
